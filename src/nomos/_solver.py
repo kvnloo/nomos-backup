@@ -14,6 +14,7 @@ import math
 import tempfile
 import time
 import warnings
+from functools import partial
 from typing import Optional
 
 import numpy as np
@@ -2048,6 +2049,10 @@ def fit_nomos_core(
     # ------------------------------------------------------------------
     V_man_np, centers_np, bw2_np = None, None, None
     W_local_list = []
+    # Reuse the global masked solver only when the caller supplies a hard prior.
+    state_ridge = gcv_ridge_from_suffstats
+    if prior_mask is not None:
+        state_ridge = partial(sbl_ard_from_suffstats, prior_mask=prior_mask)
     state_names: list[str] = []
     coords_all = None
 
@@ -2156,7 +2161,7 @@ def fit_nomos_core(
                     XtX_mc = XtX_loc[k] - nk * torch.outer(mu_Xk, mu_Xk)
                     XtY_mc = XtY_loc[k] - nk * torch.outer(mu_Xk, mu_Yk)
                     Y2_mc = torch.clamp(Y2_loc[k] - nk * (mu_Yk ** 2), min=0.0)
-                    Wm, _, _ = gcv_ridge_from_suffstats(
+                    Wm, _, _ = state_ridge(
                         (XtX_mc * (inv_sd_gls[:, None] * inv_sd_gls[None, :])).float(),
                         (XtY_mc * inv_sd_gls[:, None]).float(),
                         Y2_mc.float(),
@@ -2264,7 +2269,7 @@ def fit_nomos_core(
             XtY_mc = (XtY_loc[m] - ws * torch.outer(mu_Xm, mu_Ym)) * scale_m
             Y2_mc = torch.clamp((Y2_loc[m] - ws * (mu_Ym ** 2)) * scale_m, min=0.0)
             # Pass tf_indices=tf_idx so TF->TF edges are never self-suppressed in local state regulons.
-            Wm, _, _ = gcv_ridge_from_suffstats(
+            Wm, _, _ = state_ridge(
                 (XtX_mc * (inv_sd_gls[:, None] * inv_sd_gls[None, :])).float(),
                 (XtY_mc * inv_sd_gls[:, None]).float(),
                 Y2_mc.float(),

@@ -921,6 +921,39 @@ def test_prior_mask_enforced_inside_regression():
     # When TF1 is excluded inside ridge, TF0 recovers the full effect (~2x larger than when split with TF1)
     assert r_masked.weights[0, T] > 1.4 * r_unmasked.weights[0, T]
 
+    # The inferred states use different local weights. Only target T is restricted.
+    masked = np.stack(r_masked.state_weights)
+    full = np.stack(r_unmasked.state_weights)
+    assert len(masked) > 1
+    assert np.all(masked[:, 1, T] == 0)
+    assert not np.allclose(masked[:, 0, T], full[:, 0, T])
+    np.testing.assert_allclose(masked[:, :, T + 1:], full[:, :, T + 1:], atol=1e-5)
+
+
+def test_grouped_regulons_ignore_excluded_predictor():
+    rng = np.random.default_rng(31)
+    a, y, noise = rng.normal(size=(3, 800))
+    y += 0.5 * a
+    excluded = a + y + 0.4 * noise
+    mask = np.zeros((2, 3), dtype=bool)
+    mask[0, 2] = True
+    groups = np.repeat(["A", "B"], 400)
+
+    def fit(z):
+        x = np.column_stack([a, z, y]).astype(np.float32)
+        result = nomos.Nomos(device="cpu", seed=0).fit(
+            x, tf_names=[0, 1], prior_mask=mask, groupby=groups, compute_fdr=False,
+        )
+        assert result.state_names == ["A", "B"]
+        return np.stack(result.state_weights)
+
+    # Only the excluded predictor changes. The allowed predictor and target stay fixed.
+    observed = fit(excluded)
+    shuffled = fit(rng.permutation(excluded))
+    assert np.all(observed[:, ~mask] == 0)
+    np.testing.assert_allclose(observed, shuffled, atol=1e-5)
+    assert np.all(observed[:, 0, 2] > 0)
+
 
 def test_mutilated_sem_cascade_separation_and_no_double_propagation():
     """Regression: mutilated-SEM fusion isolates direct C->D edge and keeps indirect A->D near zero under do(A, C=0)."""
