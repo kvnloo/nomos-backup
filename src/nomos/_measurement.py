@@ -2045,7 +2045,15 @@ def _stream_unified_factors_and_fdr(
         inv_rt2 = torch.where(rt2_sum > 1e-30, 1.0 / rt2_sum.clamp_min(1e-30), 0.0).to(dt_vws)
         vw_rt_num.mul_(inv_rt2[tf_t, None]).mul_(inv_rt2[None, :])
         vw_rt = vw_rt_num if is_native_cuda(device) else vw_rt_num.cpu().numpy(); del vw_rt_num, rt2_sum
-        return ["irls_gram", g_isq_cpu, g_iln_cpu, g_ilg_cpu, vw_sq, vw_rt, int(proj.rank), True]
+        out = ["irls_gram", g_isq_cpu, g_iln_cpu, g_ilg_cpu, vw_sq, vw_rt, int(proj.rank), True]
+        if n_levels > 1:
+            k_comp_i = int(cp_isq.shape[0])
+            out.append({
+                "n_eff_contrast": max(1, min(n, n - int(proj.rank) + k_comp_i)),
+                "n_eff_ln": max(1, min(n, n - n_levels + k_comp_i)),
+                "proj_df": float(proj.rank),
+            })
+        return out
 
     fdr_bundle = None
     if need_fdr:
@@ -2316,6 +2324,12 @@ def _dual_exact_factors_and_fdr(
                 int(proj.rank),
                 False,
             ]
+            if n_levels > 1:
+                fdr_bundle.append({
+                    "n_eff_contrast": max(1, min(n, n - int(proj.rank) + ki_c)),
+                    "n_eff_ln": max(1, min(n, n - n_levels + ki_c)),
+                    "proj_df": float(proj.rank),
+                })
         else:
             z_isq = m_isq[: n + ki_c]
             if ki_c > 0: z_isq[n : n + ki_c] = cp_isq.to(device=store_dev, dtype=dt_z)
@@ -2333,6 +2347,12 @@ def _dual_exact_factors_and_fdr(
             z_ilg.mul_(inv_ilg.to(device=store_dev, dtype=dt_z)[None, :])
             del m_ilg
             fdr_bundle = ["irls_factor", z_isq.cpu(), z_iln.cpu(), z_ilg.cpu(), vw_sq, vw_rt, int(proj.rank), False]
+            if n_levels > 1:
+                fdr_bundle.append({
+                    "n_eff_contrast": max(1, min(n, n - int(proj.rank) + ki_c)),
+                    "n_eff_ln": max(1, min(n, n - n_levels + ki_c)),
+                    "proj_df": float(proj.rank),
+                })
             del z_isq, z_iln, z_ilg
 
     return ("dual_factor", z_sq), ("dual_factor", z_lg), profile_sub.cpu(), e, scale, dim, float(c_link), float(max_val), fdr_bundle
