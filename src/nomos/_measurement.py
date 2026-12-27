@@ -384,7 +384,8 @@ def _batch_harmonize_strata(
     rb = max(512, min(8192, (8 * 1024 * 1024) // max(g, 1)))
     if device is CPU:
         rb = min(rb, torch.tile_rows(g))
-    b_cnt = torch.bincount(code_t, minlength=n_batches).to(torch.float64).clamp_min(1.0)[:, None]
+    raw_cnt = torch.bincount(code_t, minlength=n_batches).to(torch.float64)[:, None]
+    b_cnt = raw_cnt.clamp_min(1.0)
     b_s1 = torch.zeros((n_batches, g), dtype=torch.float64, device=device)
     b_s2 = torch.zeros((n_batches, g), dtype=torch.float64, device=device)
     for i0 in range(0, n, rb):
@@ -398,12 +399,26 @@ def _batch_harmonize_strata(
         del pb, ind
     b_mu = b_s1 / b_cnt
     g_mu = b_s1.sum(dim=0, keepdim=True) / float(max(n, 1))
-    b_var = (b_s2 / b_cnt - b_mu.square()).clamp_min(0.0)
-    p_sd = ((b_var * b_cnt).sum(dim=0, keepdim=True) / float(max(n, 1))).clamp_min(0.0).sqrt()
-    b_sd = b_var.sqrt()
-    b_floor = (p_sd * 1e-10).clamp_min(1e-30)
-    scale_b = torch.where(b_sd > b_floor, p_sd / b_sd.clamp_min(1e-30), 1.0).clamp(0.05, 20.0)
-    del b_s1, b_s2, b_var, b_sd, p_sd
+    # Unbiased within-batch SS with smooth geometric shrinkage w_b = df_b^2/(df_b^2+16) to avoid tiny-batch SD spikes
+    ss_b = (b_s2 - b_s1.square() / b_cnt).clamp_min(0.0)
+    df_b = (raw_cnt - 1.0).clamp_min(0.0)
+    df_tot = float(df_b.sum().item())
+    if df_tot > 0.0:
+        p_sd = (ss_b.sum(dim=0, keepdim=True) / df_tot).clamp_min(0.0).sqrt()
+        b_sd = (ss_b / df_b.clamp_min(1.0)).clamp_min(0.0).sqrt()
+        b_floor = (p_sd * 1e-10).clamp_min(1e-30)
+        w_b = (df_b * df_b) / (df_b * df_b + 16.0)
+        active_sd = (df_b > 0.0) & (b_sd > b_floor)
+        ratio = torch.where(active_sd, p_sd / b_sd.clamp_min(1e-30), 1.0)
+        scale_b = torch.where(
+            active_sd,
+            ratio.clamp_min(1e-12).pow(w_b),
+            1.0,
+        ).clamp(0.05, 20.0)
+        del p_sd, b_sd, b_floor, w_b, active_sd, ratio
+    else:
+        scale_b = torch.ones_like(b_mu)
+    del raw_cnt, b_s1, b_s2, ss_b, df_b
 
     k_l1 = np.empty(n, dtype=np.float64)
     k_l2 = np.empty(n, dtype=np.float64)
